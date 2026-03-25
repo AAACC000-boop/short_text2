@@ -248,6 +248,73 @@ curl -X POST "http://127.0.0.1:8000/summarize/batch" \
 
 *注：实际结果取决于训练配置和硬件*
 
+## CI/CD 流水线
+
+本项目配置了 GitHub Actions CI 流水线，在代码提交后自动进行质量检查。
+
+### 流水线结构
+
+```
+┌─────────────┐     ┌──────────────┐     ┌──────────────────┐
+│    lint     │────▶│  smoke-test  │     │ api-health-check │
+│ (静态检查)   │     │  (烟雾测试)   │     │   (API健康检查)   │
+└─────────────┘     └──────────────┘     └──────────────────┘
+       │                   │                      │
+       └───────────────────┴──────────────────────┘
+                           │
+                    ┌──────▼──────┐
+                    │   Summary   │
+                    │  (构建汇总)  │
+                    └─────────────┘
+```
+
+### 检查内容
+
+| Job | 说明 | 超时时间 |
+|-----|------|---------|
+| **lint** | Ruff 代码检查 + 格式验证，MyPy 类型检查 | 10分钟 |
+| **smoke-test** | 模块导入测试、推理功能验证、API端点测试 | 30分钟 |
+| **api-health-check** | 启动 API 服务，验证各端点响应 | 15分钟 |
+
+### 缓存策略
+
+CI 使用多层缓存加速构建：
+
+1. **pip 缓存**: 缓存 `~/.cache/pip`，基于 `requirements.txt` 哈希
+2. **HuggingFace 模型缓存**: 缓存 `~/.cache/huggingface`，避免重复下载模型
+3. **数据集缓存**: 缓存 `~/.cache/huggingface/datasets`
+
+### 超时与失败策略
+
+- **Job 级别超时**: 每个 Job 设置独立超时，防止无限等待
+- **并发控制**: 同一分支的新提交会取消正在运行的旧工作流
+- **依赖关系**: `smoke-test` 和 `api-health-check` 依赖 `lint` 通过
+- **错误报告**: 失败时自动上传日志作为 Artifact，保留 7 天
+
+### 烟雾测试文档
+
+详细的烟雾测试指南请参阅：**[docs/SMOKE_TEST.md](docs/SMOKE_TEST.md)**
+
+该文档包含：
+- 测试原则与策略
+- `infer.py` 轻量级测试详解
+- `api.py` 轻量级测试详解
+- 本地运行测试方法
+- 常见问题解答
+
+### 快速运行测试
+
+```bash
+# 激活环境
+conda activate yolov11
+
+# 安装测试依赖
+pip install pytest pytest-asyncio
+
+# 运行所有烟雾测试
+python -m pytest tests/smoke_test.py -v
+```
+
 ## 注意事项
 
 1. **显存要求**: flan-t5-small约需4GB显存进行训练
