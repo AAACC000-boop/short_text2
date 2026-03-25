@@ -1,0 +1,34 @@
+[project]
+name = "short-text-summarization"
+version = "1.0.0"
+description = "Short text summarization using T5 model"
+requires-python = ">=3.8"
+
+[tool.ruff]
+target-version = "py38"
+line-length = 120
+select = [
+    "E",
+    "F",
+    "W",
+    "I",
+    "UP",
+    "B",
+    "C4",
+]
+ignore = [
+    "E501",
+    "B008",
+]
+
+[tool.ruff.isort]
+known-first-party = ["dataset", "train", "eval", "infer", "api"]
+
+[tool.mypy]
+python_version = "3.8"
+warn_return_any = true
+warn_unused_configs = true
+ignore_missing_imports = true
+exclude = [
+    "tests/",
+]
