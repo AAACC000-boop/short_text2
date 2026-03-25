@@ -148,6 +148,60 @@ python infer.py \
     --output_file outputs.txt
 ```
 
+### 4. 启动 Web API
+
+直接使用现有的 conda `yolov11` 环境，不创建新的虚拟环境：
+
+```bash
+conda activate yolov11
+pip install fastapi uvicorn
+python api.py --model_path ./outputs/best_model --host 0.0.0.0 --port 8000
+```
+
+启动后可使用以下入口：
+
+- `GET /health`：检查服务与模型是否正常加载
+- `POST /summarize`：单条文本摘要
+- `POST /summarize/batch`：批量摘要（新增功能，适合一次处理多条短文本）
+- `GET /docs`：Swagger API 文档
+- `GET /`：浏览器交互式摘要页面
+
+单条摘要请求示例：
+
+```bash
+curl -X POST "http://127.0.0.1:8000/summarize" \
+    -H "Content-Type: application/json" \
+    -d "{\"text\": \"John: Are you free tonight?\\nSarah: Yes, after 8 PM.\\nJohn: Great, let's meet for dinner.\"}"
+```
+
+返回示例：
+
+```json
+{
+    "summary": "John and Sarah plan to meet for dinner tonight.",
+    "stats": {
+        "input_length": 79,
+        "summary_length": 46,
+        "compression_ratio": 0.5823
+    },
+    "generation_config": {
+        "max_length": 64,
+        "num_beams": 4,
+        "length_penalty": 2.0,
+        "early_stopping": true,
+        "no_repeat_ngram_size": 2
+    }
+}
+```
+
+批量摘要请求示例：
+
+```bash
+curl -X POST "http://127.0.0.1:8000/summarize/batch" \
+    -H "Content-Type: application/json" \
+    -d "{\"texts\": [\"Tom: Please send the file today.\\nAmy: Sure, I will send it before 5 PM.\", \"The meeting starts at 3 PM and will focus on project risks and timeline updates.\"], \"batch_size\": 2}"
+```
+
 ## 代码说明
 
 ### dataset.py
@@ -175,6 +229,12 @@ python infer.py \
 - `SummaryGenerator`: 摘要生成器类
 - 支持单文本和批量推理
 - 支持交互模式
+
+### api.py
+
+- 基于 FastAPI 提供 Web API 服务
+- 支持单条摘要、批量摘要和健康检查
+- 自带 Swagger 文档和简单网页调试界面
 
 ## 预期结果
 

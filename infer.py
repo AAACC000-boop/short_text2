@@ -5,7 +5,7 @@
 
 import os
 import argparse
-from typing import Optional, List
+from typing import Optional, List, Dict, Any
 
 import torch
 from transformers import T5ForConditionalGeneration, T5Tokenizer
@@ -38,6 +38,7 @@ class SummaryGenerator:
             length_penalty: 长度惩罚系数
         """
         self.device = device
+        self.model_path = model_path
         self.max_source_length = max_source_length
         self.max_target_length = max_target_length
         self.num_beams = num_beams
@@ -59,6 +60,46 @@ class SummaryGenerator:
         self.model.eval()
         
         print(f"Model loaded on {device}")
+
+    def get_generation_config(
+        self,
+        max_target_length: Optional[int] = None,
+        num_beams: Optional[int] = None,
+        length_penalty: Optional[float] = None
+    ) -> Dict[str, Any]:
+        """Return resolved generation parameters."""
+        return {
+            "max_length": max_target_length or self.max_target_length,
+            "num_beams": num_beams or self.num_beams,
+            "length_penalty": length_penalty if length_penalty is not None else self.length_penalty,
+            "early_stopping": True,
+            "no_repeat_ngram_size": 2
+        }
+
+    def get_model_info(self) -> Dict[str, Any]:
+        """Return runtime metadata for service endpoints."""
+        return {
+            "model_path": self.model_path,
+            "device": self.device,
+            "max_source_length": self.max_source_length,
+            "default_max_target_length": self.max_target_length,
+            "default_num_beams": self.num_beams,
+            "default_length_penalty": self.length_penalty,
+            "model_name": self.model.__class__.__name__
+        }
+
+    @staticmethod
+    def get_summary_stats(text: str, summary: str) -> Dict[str, Any]:
+        """Return simple text compression statistics."""
+        input_length = len(text)
+        summary_length = len(summary)
+        compression_ratio = round(summary_length / input_length, 4) if input_length else 0.0
+
+        return {
+            "input_length": input_length,
+            "summary_length": summary_length,
+            "compression_ratio": compression_ratio
+        }
     
     def preprocess_text(self, text: str) -> str:
         """
@@ -75,7 +116,13 @@ class SummaryGenerator:
         # 添加摘要任务前缀，与训练时一致
         return f"summarize: {text}"
     
-    def generate(self, text: str) -> str:
+    def generate(
+        self,
+        text: str,
+        max_target_length: Optional[int] = None,
+        num_beams: Optional[int] = None,
+        length_penalty: Optional[float] = None
+    ) -> str:
         """
         为单个文本生成摘要
         
@@ -99,17 +146,18 @@ class SummaryGenerator:
         
         input_ids = encoding["input_ids"].to(self.device)
         attention_mask = encoding["attention_mask"].to(self.device)
+        generation_config = self.get_generation_config(
+            max_target_length=max_target_length,
+            num_beams=num_beams,
+            length_penalty=length_penalty
+        )
         
         # 生成
         with torch.no_grad():
             generated_ids = self.model.generate(
                 input_ids=input_ids,
                 attention_mask=attention_mask,
-                max_length=self.max_target_length,
-                num_beams=self.num_beams,
-                length_penalty=self.length_penalty,
-                early_stopping=True,
-                no_repeat_ngram_size=2
+                **generation_config
             )
         
         # 解码
@@ -121,7 +169,14 @@ class SummaryGenerator:
         
         return summary
     
-    def generate_batch(self, texts: List[str], batch_size: int = 8) -> List[str]:
+    def generate_batch(
+        self,
+        texts: List[str],
+        batch_size: int = 8,
+        max_target_length: Optional[int] = None,
+        num_beams: Optional[int] = None,
+        length_penalty: Optional[float] = None
+    ) -> List[str]:
         """
         批量生成摘要
         
@@ -133,6 +188,11 @@ class SummaryGenerator:
             生成的摘要列表
         """
         summaries = []
+        generation_config = self.get_generation_config(
+            max_target_length=max_target_length,
+            num_beams=num_beams,
+            length_penalty=length_penalty
+        )
         
         for i in range(0, len(texts), batch_size):
             batch_texts = texts[i:i + batch_size]
@@ -157,11 +217,7 @@ class SummaryGenerator:
                 generated_ids = self.model.generate(
                     input_ids=input_ids,
                     attention_mask=attention_mask,
-                    max_length=self.max_target_length,
-                    num_beams=self.num_beams,
-                    length_penalty=self.length_penalty,
-                    early_stopping=True,
-                    no_repeat_ngram_size=2
+                    **generation_config
                 )
             
             # 解码
