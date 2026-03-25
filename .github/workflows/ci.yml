@@ -1,0 +1,346 @@
+name: CI Pipeline
+
+# 触发条件：main分支的push和pull request
+on:
+  push:
+    branches: [ main, master ]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+  pull_request:
+    branches: [ main, master ]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+
+# 并发控制：同一分支只运行一个CI
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Job 1: 代码质量检查
+  code-quality:
+    name: Code Quality Checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install flake8 black isort mypy
+
+      - name: Run flake8 (PEP8 compliance)
+        run: |
+          flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics
+          flake8 . --count --exit-zero --max-complexity=10 --max-line-length=127 --statistics
+
+      - name: Run black (code formatting)
+        run: |
+          black --check --diff .
+
+      - name: Run isort (import sorting)
+        run: |
+          isort --check --diff .
+
+      - name: Run mypy (type checking)
+        run: |
+          mypy --ignore-missing-imports --disallow-untyped-defs .
+        continue-on-error: true
+
+  # Job 2: 功能验证 - 推理模块
+  inference-test:
+    name: Inference Module Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: code-quality
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Cache Hugging Face models and datasets
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/huggingface
+          key: ${{ runner.os }}-huggingface-${{ hashFiles('**/requirements.txt') }}
+          restore-keys: |
+            ${{ runner.os }}-huggingface-
+
+      - name: Test SummaryGenerator class
+        run: |
+          python -c "
+          import sys
+          sys.path.insert(0, '.')
+          from infer import SummaryGenerator
+          
+          # 测试：使用基础模型进行初始化（不依赖训练好的模型）
+          generator = SummaryGenerator(
+              model_path='google/flan-t5-small',
+              device='cpu',
+              max_source_length=128,
+              max_target_length=32
+          )
+          
+          # 测试：生成摘要
+          test_text = '''John: Hey, are you free tonight?
+          Sarah: I think so. What do you have in mind?
+          John: I was thinking we could go to the new restaurant downtown.
+          Sarah: That sounds great! What time should we meet?'''
+          
+          summary = generator.generate(test_text)
+          print(f'Summary generated successfully: {summary}')
+          print(f'Summary length: {len(summary)}')
+          
+          # 测试：批量生成
+          texts = [
+              'Tom: Please send me the report by 3 PM. Mary: Sure, I will send it before the deadline.',
+              'The weather is nice today. We should go for a walk in the park.'
+          ]
+          summaries = generator.generate_batch(texts, batch_size=2)
+          print(f'Batch summaries generated: {len(summaries)}')
+          for i, s in enumerate(summaries):
+              print(f'  {i+1}: {s}')
+          
+          print('\\nAll inference tests passed!')
+          "
+
+      - name: Run infer.py command line test
+        run: |
+          python infer.py --model_path google/flan-t5-small --text "This is a test message to verify the inference script works correctly." --device cpu
+
+  # Job 3: 功能验证 - API服务
+  api-test:
+    name: API Service Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: code-quality
+    services:
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Cache Hugging Face models
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/huggingface
+          key: ${{ runner.os }}-huggingface-${{ hashFiles('**/requirements.txt') }}
+          restore-keys: |
+            ${{ runner.os }}-huggingface-
+
+      - name: Test API imports and basic setup
+        run: |
+          python -c "
+          import sys
+          sys.path.insert(0, '.')
+          
+          # 测试FastAPI应用初始化
+          from api import app, service, GeneratorService
+          from fastapi.testclient import TestClient
+          
+          print('API imports successful')
+          print(f'App title: {app.title}')
+          print(f'App version: {app.version}')
+          "
+
+      - name: Run API smoke test
+        run: |
+          python -c "
+          import sys
+          import asyncio
+          sys.path.insert(0, '.')
+          
+          from api import app, service
+          from fastapi.testclient import TestClient
+          
+          # 配置服务使用基础模型
+          service.configure(model_path='google/flan-t5-small', device='cpu')
+          
+          client = TestClient(app)
+          
+          # 测试1: 健康检查
+          response = client.get('/health')
+          print(f'Health check status: {response.status_code}')
+          assert response.status_code == 200, f'Health check failed: {response.text}'
+          print('Health check passed')
+          
+          # 测试2: 根路径
+          response = client.get('/')
+          print(f'Root path status: {response.status_code}')
+          assert response.status_code == 200
+          print('Root path passed')
+          
+          # 测试3: 单条摘要
+          response = client.post('/summarize', json={
+              'text': 'Alice: Hello Bob, how are you? Bob: I am fine, thank you! Alice: Great, see you tomorrow!'
+          })
+          print(f'Summarize status: {response.status_code}')
+          assert response.status_code == 200, f'Summarize failed: {response.text}'
+          data = response.json()
+          print(f'Summary: {data[\"summary\"]}')
+          print('Summarize endpoint passed')
+          
+          # 测试4: 批量摘要
+          response = client.post('/summarize/batch', json={
+              'texts': [
+                  'A: Let us meet at 5 PM. B: Perfect, I will be there.',
+                  'The project deadline is next Friday. We need to work hard.'
+              ],
+              'batch_size': 2
+          })
+          print(f'Batch summarize status: {response.status_code}')
+          assert response.status_code == 200, f'Batch summarize failed: {response.text}'
+          data = response.json()
+          print(f'Batch results count: {data[\"count\"]}')
+          print('Batch summarize endpoint passed')
+          
+          print('\\nAll API tests passed!')
+          "
+
+  # Job 4: 数据集加载测试（快速验证）
+  dataset-test:
+    name: Dataset Loading Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: code-quality
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Cache datasets
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/huggingface/datasets
+          key: ${{ runner.os }}-datasets-${{ hashFiles('**/dataset.py') }}
+          restore-keys: |
+            ${{ runner.os }}-datasets-
+
+      - name: Test dataset loading
+        run: |
+          python -c "
+          import sys
+          sys.path.insert(0, '.')
+          
+          from dataset import get_tokenizer, SAMSumDataset
+          
+          # 加载tokenizer
+          tokenizer = get_tokenizer('google/flan-t5-small')
+          print('Tokenizer loaded successfully')
+          
+          # 加载小样本数据集进行测试
+          dataset = SAMSumDataset(
+              tokenizer=tokenizer,
+              split='test',
+              max_source_length=128,
+              max_target_length=32
+          )
+          
+          print(f'Dataset size: {len(dataset)}')
+          
+          # 获取一个样本
+          sample = dataset[0]
+          print(f'Input IDs shape: {sample[\"input_ids\"].shape}')
+          print(f'Attention mask shape: {sample[\"attention_mask\"].shape}')
+          print(f'Labels shape: {sample[\"labels\"].shape}')
+          
+          # 验证原始样本
+          raw_sample = dataset.get_raw_sample(0)
+          print(f'Raw dialogue length: {len(raw_sample[\"dialogue\"])}')
+          print(f'Raw summary length: {len(raw_sample[\"summary\"])}')
+          
+          print('\\nDataset loading test passed!')
+          "
+        env:
+          HF_DATASETS_CACHE: ~/.cache/huggingface/datasets
+
+  # Job 5: 多Python版本兼容性测试
+  compatibility-test:
+    name: Compatibility Test (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: code-quality
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.8', '3.9', '3.10', '3.11']
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Quick import test
+        run: |
+          python -c "
+          import sys
+          sys.path.insert(0, '.')
+          
+          # 测试所有模块是否可以正确导入
+          import torch
+          import transformers
+          import datasets
+          print(f'Python: {sys.version}')
+          print(f'Torch: {torch.__version__}')
+          print(f'Transformers: {transformers.__version__}')
+          print(f'Datasets: {datasets.__version__}')
+          
+          # 导入项目模块
+          from infer import SummaryGenerator
+          from dataset import get_tokenizer
+          
+          print('All imports successful!')
+          "
