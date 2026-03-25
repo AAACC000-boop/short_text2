@@ -1,0 +1,269 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master, develop]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+  pull_request:
+    branches: [main, master, develop]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-typecheck:
+    name: Lint & Type Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Cache pip dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-lint-${{ hashFiles('**/requirements*.txt', '**/pyproject.toml', '**/setup.py') }}
+          restore-keys: |
+            ${{ runner.os }}-pip-lint-
+            ${{ runner.os }}-pip-
+
+      - name: Install lint dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install ruff mypy types-requests
+
+      - name: Run Ruff linter
+        run: |
+          ruff check . --output-format=github
+
+      - name: Run Ruff formatter check
+        run: |
+          ruff format --check .
+
+      - name: Run MyPy type check
+        run: |
+          mypy . --ignore-missing-imports --follow-imports=skip
+
+  import-check:
+    name: Import Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Cache pip dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-${{ hashFiles('**/requirements*.txt', '**/pyproject.toml', '**/setup.py') }}
+          restore-keys: |
+            ${{ runner.os }}-pip-
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install transformers datasets fastapi uvicorn pydantic tqdm numpy
+          pip install rouge-score  # optional dependency for eval.py
+
+      - name: Check Python syntax
+        run: |
+          python -m py_compile api.py infer.py train.py eval.py dataset.py
+
+      - name: Check imports (without model loading)
+        run: |
+          python -c "
+          import sys
+          sys.path.insert(0, '.')
+          # Test basic imports without executing model-dependent code
+          try:
+              from dataset import SAMSumDataset, get_tokenizer, NewsSummaryDataset
+              print('✓ dataset.py imports OK')
+          except Exception as e:
+              print(f'✗ dataset.py import failed: {e}')
+              sys.exit(1)
+          
+          try:
+              import infer
+              print('✓ infer.py imports OK')
+          except Exception as e:
+              print(f'✗ infer.py import failed: {e}')
+              sys.exit(1)
+          
+          try:
+              import api
+              print('✓ api.py imports OK')
+          except Exception as e:
+              print(f'✗ api.py import failed: {e}')
+              sys.exit(1)
+          
+          try:
+              import train
+              print('✓ train.py imports OK')
+          except Exception as e:
+              print(f'✗ train.py import failed: {e}')
+              sys.exit(1)
+          
+          try:
+              import eval
+              print('✓ eval.py imports OK')
+          except Exception as e:
+              print(f'✗ eval.py import failed: {e}')
+              sys.exit(1)
+          
+          print('\n✓ All imports successful!')
+          "
+
+  smoke-test:
+    name: Smoke Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: [import-check]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Cache pip dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-${{ hashFiles('**/requirements*.txt', '**/pyproject.toml', '**/setup.py') }}
+          restore-keys: |
+            ${{ runner.os }}-pip-
+
+      - name: Cache HuggingFace models
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: ${{ runner.os }}-huggingface-${{ hashFiles('**/smoke_test.py') }}
+          restore-keys: |
+            ${{ runner.os }}-huggingface-
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install transformers datasets fastapi uvicorn pydantic tqdm numpy httpx
+          pip install rouge-score
+
+      - name: Run smoke tests
+        timeout-minutes: 10
+        run: |
+          python tests/smoke_test.py
+
+  structure-check:
+    name: Project Structure Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Check project structure
+        run: |
+          echo "Checking project structure..."
+          
+          required_files=("api.py" "infer.py" "train.py" "eval.py" "dataset.py")
+          for file in "${required_files[@]}"; do
+            if [ -f "$file" ]; then
+              echo "✓ $file exists"
+            else
+              echo "✗ $file missing"
+              exit 1
+            fi
+          done
+          
+          echo ""
+          echo "Checking Python file headers..."
+          for file in *.py; do
+            if head -1 "$file" | grep -q '"""'; then
+              echo "✓ $file has docstring header"
+            else
+              echo "⚠ $file missing docstring header"
+            fi
+          done
+          
+          echo ""
+          echo "✓ Structure check completed!"
+
+  dependency-check:
+    name: Dependency Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Check for common dependency files
+        run: |
+          echo "Checking for dependency management files..."
+          
+          if [ -f "requirements.txt" ]; then
+            echo "✓ requirements.txt found"
+            wc -l requirements.txt | awk '{print "  Lines:", $1}'
+          else
+            echo "⚠ requirements.txt not found (recommended to create one)"
+          fi
+          
+          if [ -f "pyproject.toml" ]; then
+            echo "✓ pyproject.toml found"
+          else
+            echo "⚠ pyproject.toml not found (optional)"
+          fi
+          
+          if [ -f "setup.py" ]; then
+            echo "✓ setup.py found"
+          else
+            echo "⚠ setup.py not found (optional)"
+          fi
+          
+          if [ -f "environment.yml" ]; then
+            echo "✓ environment.yml found"
+          else
+            echo "⚠ environment.yml not found (optional)"
+          fi
+
+      - name: Generate requirements check
+        run: |
+          echo "Analyzing import statements..."
+          
+          # Extract imports from all Python files
+          echo "External imports found:"
+          grep -h "^import\|^from" *.py 2>/dev/null | \
+            grep -v "^from \." | \
+            grep -v "^import \." | \
+            sort | uniq | \
+            grep -E "(torch|transformers|fastapi|uvicorn|pydantic|datasets|tqdm|numpy|rouge)" || true
